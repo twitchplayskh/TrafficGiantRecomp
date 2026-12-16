@@ -1,0 +1,22 @@
+# made from the game's EXE: never commit
+build/
+gen/
+game/
+*.exe
+*.o
+*.pkl
+
+# local settings, logs, screenshots
+launcher.json
+recomp.ini
+*.log
+*.png
+!assets/*.png
+__pycache__/
+
+# bundled by tools/make_release.py, not part of the source
+python/
+toolchain/
+dist/
+release/
+*.zip
