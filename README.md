@@ -7,6 +7,26 @@ display layer, so the game runs smoothly at native 4K and widescreen resolutions
 **This repository contains no part of the game.** You need your own copy of Traffic Giant
 (the Steam release). The launcher turns it into the recompiled game on your PC.
 
+## Original vs. recomp
+
+Same city, same moment, same zoom level. The original game tops out at 1920x1080; the recomp
+draws the whole picture at your monitor's own resolution, here 3840x2160. The yellow box is
+everything the original shows.
+
+![How much of the city the original and the recomp show](docs/images/compare_view.jpg)
+
+The bottom control bar: in the original it stops short of the screen edge. The recomp splits it
+to both edges (the city shows between the halves) and scales it to the resolution.
+
+![The original control bar and the widescreen split UI](docs/images/compare_ui.jpg)
+
+A new zoom level closer than the original's closest, on the mouse wheel:
+
+![The original's closest zoom and the new extra zoom level](docs/images/compare_zoom.jpg)
+
+Full screenshots: [original at 1920x1080](docs/images/original_1080p.jpg) ·
+[recomp at 3840x2160](docs/images/recomp_4k.jpg)
+
 ## Features
 
 - **Native resolutions.** 3840 x 2160 (or your monitor's own size), 2560 x 1440 and
