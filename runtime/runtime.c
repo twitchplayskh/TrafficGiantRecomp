@@ -84,6 +84,10 @@ CPU *rt_cpu(void) {
 /* ----------------------------------------------------------- lookup */
 /* Make native code callable at an otherwise unused guest address (e.g. as a
  * handler pointer stored in a guest object). Returns 0 if the address is taken. */
+/* 32-bit Windows build: host memory is guest memory */
+u32 rt_galloc(u32 n) { return H2G(calloc(1, n ? n : 1)); }
+u32 rt_gstr(const char *s) { return s ? H2G(s) : 0; }
+
 int rt_register_fn(u32 a, GuestFn f) {
     u32 o = a - g_image_base;
     if (!g_fmap || o >= g_image_size || g_fmap[o]) return 0;
@@ -216,6 +220,14 @@ static const char *g_tracef;   /* RECOMP_TRACEAPI=Name1,Name2: trace only these 
 void LIFTED rt_passthrough(CPU *c, int idx, int nargs, int stdcall) {
     ImportEntry *e = &g_imports[idx];
     st_api++;
+    {   /* RECOMP_APIUSE=file: each import's name, the first time it is called (porting aid) */
+        static signed char seen[1024]; static const char *uf; static int init;
+        if (!init) { init = 1; uf = getenv("RECOMP_APIUSE"); }
+        if (uf && idx < 1024 && !seen[idx]) {
+            seen[idx] = 1;
+            FILE *f = fopen(uf, "a"); if (f) { fprintf(f, "%s\n", e->name); fclose(f); }
+        }
+    }
     int tr = g_trace;
     if (g_tracef && e->name) {
         const char *p = strstr(g_tracef, e->name);
@@ -342,49 +354,6 @@ void LIFTED rt_int(CPU *c, u32 addr, u32 vec) {
     char why[48];
     snprintf(why, sizeof why, "int 0x%x", vec);
     rt_trap(c, addr, why);
-}
-
-double rt_ld80(u32 a) {
-    u64 m = RD64(a);
-    u16 se = RD16(a + 8);
-    int e = se & 0x7FFF;
-    double v;
-    if (e == 0 && m == 0) v = 0.0;
-    else if (e == 0x7FFF) v = (m << 1) ? NAN : INFINITY;
-    else v = ldexp((double)m, e - 16383 - 63);
-    return (se & 0x8000) ? -v : v;
-}
-
-void rt_st80(u32 a, double v) {
-    u16 se = signbit(v) ? 0x8000 : 0;
-    v = fabs(v);
-    u64 m = 0;
-    if (v == 0) {}
-    else if (isinf(v)) { se |= 0x7FFF; m = 0x8000000000000000ull; }
-    else if (v != v) { se |= 0x7FFF; m = 0xC000000000000000ull; }
-    else { int e; double f = frexp(v, &e); m = (u64)ldexp(f, 64); se |= (u16)(e - 1 + 16383); }
-    WR64(a, m);
-    WR16(a + 8, se);
-}
-
-void rt_fbstp(u32 a, double v) {
-    long long x = llrint(v);
-    int neg = x < 0;
-    if (neg) x = -x;
-    for (int k = 0; k < 9; k++) { int lo = x % 10; x /= 10; int hi = x % 10; x /= 10; WR8(a + k, lo | hi << 4); }
-    WR8(a + 9, neg ? 0x80 : 0);
-}
-
-void rt_fnsave(CPU *c, u32 a) {
-    WR32(a, c->fcw); WR32(a + 4, fstsw(c)); WR32(a + 8, c->ftw);
-    for (int k = 12; k < 28; k += 4) WR32(a + k, 0);
-    for (int k = 0; k < 8; k++) rt_st80(a + 28 + 10 * k, ST(k));
-    c->fcw = 0x37F; c->fsw = 0; c->top = 0; c->ftw = 0xFFFF;
-}
-
-void rt_frstor(CPU *c, u32 a) {
-    c->fcw = RD16(a); c->fsw = RD16(a + 4); c->top = (c->fsw >> 11) & 7; c->ftw = RD16(a + 8);
-    for (int k = 0; k < 8; k++) ST(k) = rt_ld80(a + 28 + 10 * k);
 }
 
 /* ------------------------------------------------------------- crashes */

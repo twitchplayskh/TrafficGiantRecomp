@@ -10,6 +10,10 @@ Nothing of the original game is shipped. The launcher
 The game folder is not changed by the launcher or the build; the game itself keeps its saves and
 options there, as the original does.
 
+On macOS the launcher runs inside "Traffic Giant Recomp.app": the build uses Apple's clang (the
+Xcode Command Line Tools) and goes to ~/Library/Application Support/Traffic Giant Recomp, and the
+game is a native Apple Silicon program on the runtime library the app carries.
+
 usage: launcher.py                     window
        launcher.py --game DIR [--build] [--play] [--rebuild]     no window"""
 import argparse, glob, hashlib, json, os, subprocess, sys, threading
@@ -29,11 +33,14 @@ def _updater():
 VERSION = '1.0.0'   # this release; the launcher offers any newer GitHub release (tools/updater.py)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MAC = sys.platform == 'darwin'
+# where builds and settings go: next to the launcher on Windows; on macOS outside the app bundle
+WORK = os.path.join(os.path.expanduser('~'), 'Library', 'Application Support', 'Traffic Giant Recomp') if MAC else ROOT
 GAME_SHA = os.path.join(ROOT, 'tools', 'game.sha256')   # the trafficgiant.exe the recomp is made for
-EXE_NAME, OUT_NAME = 'trafficgiant.exe', 'trafficgiant_recomp.exe'
+EXE_NAME, OUT_NAME = 'trafficgiant.exe', 'trafficgiant_recomp' if MAC else 'trafficgiant_recomp.exe'
 STEAM_APPID = '672710'
-OUT = os.path.join(ROOT, 'game')
-SETTINGS = os.path.join(ROOT, 'launcher.json')
+OUT = os.path.join(WORK, 'game')
+SETTINGS = os.path.join(WORK, 'launcher.json')
 STAMP = os.path.join(OUT, 'build_stamp.json')
 
 def recipe_sha():
@@ -54,7 +61,9 @@ def tree_sha():
     h = hashlib.sha256()
     files = [GAME_SHA] + sorted(glob.glob(os.path.join(ROOT, 'runtime', '**', '*.*'), recursive=True)) + \
             sorted(glob.glob(os.path.join(ROOT, 'lifter', '*.*'))) + \
-            [os.path.join(ROOT, 'tools', 'build.py'), os.path.join(ROOT, 'tools_copyres.py')]
+            [os.path.join(ROOT, 'tools', 'build.py'), os.path.join(ROOT, 'tools_copyres.py'),
+             os.path.join(ROOT, 'tools', 'build_port.py')] + \
+            sorted(glob.glob(os.path.join(ROOT, 'runtime-lib', 'lib', '*.a')))
     for p in files:
         if os.path.isfile(p):
             h.update(os.path.relpath(p, ROOT).encode()); h.update(str(os.path.getsize(p)).encode())
@@ -62,8 +71,44 @@ def tree_sha():
     return h.hexdigest()
 
 # ---------------------------------------------------------------- finding the game
+def steam_game_dirs(steams):
+    """Traffic Giant's folder in each Steam library of these Steam installs (by the app manifest)"""
+    import re
+    libs, found = [], []
+    for steam in steams:
+        libs.append(steam)
+        vdf = os.path.join(steam, 'steamapps', 'libraryfolders.vdf')
+        if os.path.exists(vdf):
+            libs += [p.replace('\\\\', '\\') for p in re.findall(r'"path"\s+"([^"]+)"', open(vdf, errors='replace').read())]
+    for l in dict.fromkeys(os.path.normpath(x) for x in libs):
+        acf = os.path.join(l, 'steamapps', f'appmanifest_{STEAM_APPID}.acf')
+        name = 'Traffic Giant'
+        if os.path.exists(acf):
+            m = re.search(r'"installdir"\s+"([^"]+)"', open(acf, errors='replace').read())
+            if m: name = m.group(1)
+        found.append(os.path.join(l, 'steamapps', 'common', name))
+    return found
+
+def mac_candidates():
+    """macOS: Steam's own library (the game is a Windows one, so it is there only when Steam was made
+    to fetch it), Steam inside CrossOver or Whisky bottles, and a copy in Applications or Documents"""
+    home = os.path.expanduser('~')
+    steams = [os.path.join(home, 'Library', 'Application Support', 'Steam')]
+    for bottles in (os.path.join(home, 'Library', 'Application Support', 'CrossOver', 'Bottles'),
+                    os.path.join(home, 'Library', 'Containers', 'com.isaacmarovitz.Whisky', 'Bottles')):
+        for b in sorted(glob.glob(os.path.join(bottles, '*'))):
+            steams += glob.glob(os.path.join(b, 'drive_c', 'Program Files*', 'Steam'))
+    found = steam_game_dirs(steams)
+    for d in ('/Applications', os.path.join(home, 'Applications'), os.path.join(home, 'Documents'),
+              os.path.join(home, 'Games'), os.path.join(home, 'Desktop'), os.path.join(home, 'Downloads')):
+        found.append(os.path.join(d, 'Traffic Giant'))
+    return found
+
 def candidates():
     """installed copies of Traffic Giant: Steam (any library, by its app manifest) and GOG"""
+    if MAC:
+        return [p for p in dict.fromkeys(os.path.normpath(p) for p in mac_candidates())
+                if os.path.exists(os.path.join(p, EXE_NAME))]
     found = []
     try:
         import winreg, re
@@ -87,19 +132,7 @@ def candidates():
                                (winreg.HKEY_LOCAL_MACHINE, r'SOFTWARE\Valve\Steam', 'InstallPath')):
             try: steams.append(winreg.QueryValueEx(winreg.OpenKey(root, key), val)[0])
             except OSError: pass
-        libs = []
-        for steam in steams:
-            libs.append(steam)
-            vdf = os.path.join(steam, 'steamapps', 'libraryfolders.vdf')
-            if os.path.exists(vdf):
-                libs += [p.replace('\\\\', '\\') for p in re.findall(r'"path"\s+"([^"]+)"', open(vdf, errors='replace').read())]
-        for l in dict.fromkeys(os.path.normpath(x) for x in libs):
-            acf = os.path.join(l, 'steamapps', f'appmanifest_{STEAM_APPID}.acf')
-            name = 'Traffic Giant'
-            if os.path.exists(acf):
-                m = re.search(r'"installdir"\s+"([^"]+)"', open(acf, errors='replace').read())
-                if m: name = m.group(1)
-            found.append(os.path.join(l, 'steamapps', 'common', name))
+        found += steam_game_dirs(steams)
     except ImportError:
         pass
     return [p for p in dict.fromkeys(os.path.normpath(p) for p in found) if os.path.exists(os.path.join(p, EXE_NAME))]
@@ -114,7 +147,17 @@ def load_settings():
     try: return json.load(open(SETTINGS))
     except Exception: return {}
 def save_settings(s):
+    os.makedirs(WORK, exist_ok=True)
     json.dump(s, open(SETTINGS, 'w'), indent=1)
+
+def mac_tools_missing():
+    """macOS: True when the Xcode Command Line Tools (clang and the macOS SDK) are not installed"""
+    if not MAC: return False
+    try:
+        return subprocess.run(['xcode-select', '-p'], capture_output=True, timeout=30).returncode != 0 or \
+               subprocess.run(['xcrun', '--find', 'clang'], capture_output=True, timeout=60).returncode != 0
+    except (OSError, subprocess.TimeoutExpired):
+        return True
 
 def check_game(d):
     """(ok, message) for a game folder"""
@@ -139,7 +182,14 @@ def build(d, log, rebuild=False):
     if os.path.basename(py).lower() == 'pythonw.exe' and os.path.exists(os.path.join(os.path.dirname(py), 'python.exe')):
         py = os.path.join(os.path.dirname(py), 'python.exe')
     cmd = [py, '-u', os.path.join(ROOT, 'tools', 'build.py'), '--game', d, '--out', OUT]
+    if MAC: cmd = [py, '-I'] + cmd[1:] + ['--work', WORK]
     if rebuild: cmd.append('--relift')
+    if mac_tools_missing():
+        log('The Xcode Command Line Tools are needed to build the game (Apple\'s free compiler).\n'
+            'Install them from the window that opens (or run: xcode-select --install), then press Build again.\n')
+        try: subprocess.Popen(['xcode-select', '--install'])
+        except OSError: pass
+        return False
     log('building: this takes a few minutes\n')
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=ROOT,
                          env=dict(os.environ, PYTHONUNBUFFERED='1'),
@@ -156,6 +206,9 @@ def remember_game_dir(d):
     """game\\recomp.ini [paths] GameDir: the exe finds the game folder by it when it is started
     some other way than from here"""
     os.makedirs(OUT, exist_ok=True)
+    if MAC:
+        with open(os.path.join(OUT, 'recomp.ini'), 'w') as f: f.write(f'[paths]\nGameDir={os.path.normpath(d)}\n')
+        return
     try:
         import ctypes
         ctypes.windll.kernel32.WritePrivateProfileStringW('paths', 'GameDir', os.path.normpath(d),
@@ -200,8 +253,9 @@ def gui():
     root.configure(bg=BG)
     root.minsize(760, 480)
     ico = os.path.join(ROOT, 'assets', 'launcher.ico')
+    if MAC: ico = ''                      # the app bundle has the icon
     if os.path.exists(ico): root.iconbitmap(ico)
-    sc = root.winfo_fpixels('1i') / 96.0
+    sc = 1.0 if MAC else root.winfo_fpixels('1i') / 96.0   # Tk on macOS counts in points already
     root.geometry(f'{int(820 * sc)}x{int(520 * sc)}')
     try:   # dark title bar (Windows 10 20H1+ / 11)
         import ctypes
@@ -210,9 +264,11 @@ def gui():
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(v), 4)
     except Exception:
         pass
-    fam = 'Segoe UI Variable Text' if 'Segoe UI Variable Text' in tkfont.families() else 'Segoe UI'
+    fams = tkfont.families()
+    fam = 'Helvetica Neue' if MAC else 'Segoe UI Variable Text' if 'Segoe UI Variable Text' in fams else 'Segoe UI'
+    fs = 1.3 if MAC else 1.0              # macOS points are smaller than Windows' at the same size
     fonts = {}   # a Font that is garbage-collected is deleted in Tk too: keep every one alive
-    F = lambda size, w='normal': fonts.setdefault((size, w), tkfont.Font(root, family=fam, size=size, weight=w))
+    F = lambda size, w='normal': fonts.setdefault((size, w), tkfont.Font(root, family=fam, size=round(size * fs), weight=w))
     st = ttk.Style(); st.theme_use('clam')
     st.configure('.', background=BG, foreground=TEXT, font=F(10))
     st.configure('Card.TFrame', background=CARD)
@@ -338,13 +394,19 @@ def gui():
         fr = ttk.Frame(dlg, padding=int(24 * sc)); fr.pack(fill='both', expand=True)
         ttk.Label(fr, text='Update available', style='Title.TLabel').pack(anchor='w')
         size = f' ({rel["size"] / (1 << 20):.0f} MB)' if rel.get('size') else ''
-        ttk.Label(fr, text=f'Version {rel["version"]} is out. You have version {VERSION}.\n\n'
-                  f'The launcher downloads it{size}, installs it and starts again.\n'
-                  'The game is then built again once (a few minutes).\nYour saves and settings are kept.',
+        how = ('Download the new "Traffic Giant Recomp.app" and put it in place of this one.\n'
+               'The game is then built again once (a few minutes).\nYour saves and settings are kept.') if MAC else \
+              (f'The launcher downloads it{size}, installs it and starts again.\n'
+               'The game is then built again once (a few minutes).\nYour saves and settings are kept.')
+        ttk.Label(fr, text=f'Version {rel["version"]} is out. You have version {VERSION}.\n\n' + how,
                   style='Sub.TLabel', justify='left').pack(anchor='w', pady=(int(10 * sc), int(18 * sc)))
         brow = ttk.Frame(fr); brow.pack(fill='x')
-        def go(): dlg.destroy(); start_update(rel)
-        ttk.Button(brow, text='Update now', style='Accent.TButton', command=go).pack(side='right')
+        def go():
+            dlg.destroy()
+            if MAC:
+                import webbrowser; webbrowser.open(rel['page'])
+            else: start_update(rel)
+        ttk.Button(brow, text='Download' if MAC else 'Update now', style='Accent.TButton', command=go).pack(side='right')
         ttk.Button(brow, text='Not now', style='Ghost.TButton', command=dlg.destroy).pack(side='right', padx=(0, int(10 * sc)))
         def notes():
             import webbrowser; webbrowser.open(rel['page'])
@@ -455,7 +517,9 @@ def gui():
             if rel and updater.newer(rel['version'], VERSION): root.after(0, lambda: offer_update(rel))
         except Exception:
             pass   # offline, rate-limited, GitHub down: try again next start
-    if is_release() and update_source() and not os.environ.get('TGIANT_NO_UPDATE'):
+    if MAC and is_release() and update_source() and not os.environ.get('TGIANT_NO_UPDATE'):
+        threading.Thread(target=check_updates, daemon=True).start()   # offered as a download
+    elif is_release() and update_source() and not os.environ.get('TGIANT_NO_UPDATE'):
         updater = _updater()
         if updater.applying(ROOT):   # started again while an update is being installed
             root.destroy()
@@ -480,7 +544,7 @@ def update_source():
 
 def is_release():
     """True when running from a release folder with its bundled Python (the only setup updates replace)"""
-    py = os.path.join(ROOT, 'python')
+    py = os.path.join(ROOT, 'python', 'bin') if MAC else os.path.join(ROOT, 'python')
     return os.path.normcase(os.path.dirname(os.path.abspath(sys.executable))) == os.path.normcase(py)
 
 def main():

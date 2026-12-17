@@ -1,0 +1,127 @@
+# The Mac release: "Traffic Giant Recomp.app" for Apple Silicon.
+#
+# Like the Windows release it holds no game code: the runtime is built here (with SDL3 and a
+# minimal FFmpeg for the cut-scenes), and the player's Mac lifts their own trafficgiant.exe and
+# links it against that runtime (tools/build.py, started by the launcher).
+#
+# Runs on every push that touches the runtime, the lifter or the tools (the zip is kept as the
+# run's artifact), and on a tag, where the zip also goes onto that tag's GitHub release.
+name: Mac build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['*']
+    paths: ['runtime/**', 'lifter/**', 'tools/**', 'third_party/**', 'assets/**', '.github/workflows/mac.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-15            # Apple Silicon
+    env:
+      SDL_VERSION: '3.4.22'
+      FFMPEG_VERSION: '7.1.1'
+      PY_VERSION: '3.13'
+      DEPS: ${{ github.workspace }}/deps
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cached SDL3 and FFmpeg
+        id: deps
+        uses: actions/cache@v4
+        with:
+          path: deps
+          key: mac-deps-sdl${{ env.SDL_VERSION }}-ffmpeg${{ env.FFMPEG_VERSION }}-v1
+
+      - name: SDL3
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o sdl.tar.gz "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL3-$SDL_VERSION.tar.gz"
+          tar xzf sdl.tar.gz
+          cmake -S "SDL3-$SDL_VERSION" -B sdl-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+                -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DCMAKE_INSTALL_PREFIX="$DEPS" \
+                -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build sdl-build -j "$(sysctl -n hw.ncpu)"
+          cmake --install sdl-build
+
+      - name: FFmpeg (the AVI demuxer and the MPEG-4 and MP3 decoders, nothing else)
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o ffmpeg.tar.xz "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz"
+          tar xJf ffmpeg.tar.xz
+          cd "ffmpeg-$FFMPEG_VERSION"
+          ./configure --prefix="$DEPS" --arch=arm64 --target-os=darwin --cc=clang \
+            --extra-cflags="-mmacosx-version-min=11.0" --extra-ldflags="-mmacosx-version-min=11.0" \
+            --enable-static --disable-shared --disable-programs --disable-doc --disable-network \
+            --disable-autodetect --disable-everything --disable-avdevice --disable-avfilter \
+            --enable-avformat --enable-avcodec --enable-swscale --enable-swresample \
+            --enable-protocol=file --enable-demuxer=avi \
+            --enable-decoder=mpeg4,mp3,mp3float --enable-parser=mpeg4video,mpegaudio
+          make -j "$(sysctl -n hw.ncpu)"
+          make install
+
+      - name: The runtime for Apple Silicon
+        run: |
+          python3 tools/build_port.py --target mac --sdl "$DEPS" --ffmpeg "$DEPS" \
+                  --make-lib runtime-lib/lib/libtgport.a --obj build/runtime-obj
+          for n in avformat avcodec swscale swresample avutil; do cp "$DEPS/lib/lib$n.a" runtime-lib/lib/; done
+          cp -P "$DEPS"/lib/libSDL3*.dylib runtime-lib/lib/
+          mkdir -p runtime-lib/include && cp -R "$DEPS/include/SDL3" runtime-lib/include/
+          ls -la runtime-lib/lib
+
+      - name: Link check (the runtime with a stand-in for the game code)
+        run: python3 tools/link_check.py --target mac --lib runtime-lib
+
+      - name: Python for the launcher and the lifter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(echo "$PY_VERSION" | sed 's/\./\\./g')
+          url=$(gh api repos/astral-sh/python-build-standalone/releases/latest --jq '.assets[].browser_download_url' |
+                grep -E "/cpython-$v\.[0-9]+\+[0-9]+-aarch64-apple-darwin-install_only\.tar\.gz$" | head -1)
+          echo "Python: $url"
+          test -n "$url"
+          curl -fsSL "$url" | tar xz          # -> python/
+          python/bin/python3 -m pip install --no-cache-dir --disable-pip-version-check capstone==5.0.7 pefile==2024.8.26
+          python/bin/python3 -c "import tkinter, capstone, pefile; print('tk', tkinter.TkVersion, 'capstone', capstone.__version__)"
+          find python -name '__pycache__' -prune -exec rm -rf {} +
+          rm -rf python/lib/python*/test python/lib/python*/idlelib python/lib/python*/ensurepip
+
+      - name: The app
+        run: |
+          VER=$(python3 -c "import re;print(re.search(r\"VERSION = '([^']+)'\", open('tools/launcher.py').read()).group(1))")
+          case "$GITHUB_REF" in refs/tags/*) NAME="$GITHUB_REF_NAME" ;; *) NAME="$VER-${GITHUB_SHA::7}" ;; esac
+          python3 tools/make_mac_app.py --runtime-lib runtime-lib --python python --out "dist/Traffic Giant Recomp" --version "$VER"
+          cp tools/mac_readme.txt "dist/Traffic Giant Recomp/READ ME FIRST.txt"
+          ditto -c -k --keepParent "dist/Traffic Giant Recomp" "dist/TrafficGiantRecomp-$NAME-mac.zip"
+          echo "ZIP=dist/TrafficGiantRecomp-$NAME-mac.zip" >> "$GITHUB_ENV"
+          ls -la dist
+
+      - name: Check the app's launcher starts
+        run: |
+          APP="dist/Traffic Giant Recomp/Traffic Giant Recomp.app"
+          codesign --verify --deep --strict "$APP"
+          "$APP/Contents/Resources/python/bin/python3" -I -c "
+          import sys; sys.argv = ['launcher']
+          import importlib.util as u
+          s = u.spec_from_file_location('launcher', '$APP/Contents/Resources/tools/launcher.py')
+          m = u.module_from_spec(s); s.loader.exec_module(m)
+          print('launcher', m.VERSION, 'work', m.WORK, 'candidates', m.candidates())"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TrafficGiantRecomp-mac
+          path: ${{ env.ZIP }}
+
+      - name: Onto the release
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
+            gh release create "$GITHUB_REF_NAME" --draft --title "$GITHUB_REF_NAME" --notes "Mac build"
+          gh release upload "$GITHUB_REF_NAME" "$ZIP" --clobber

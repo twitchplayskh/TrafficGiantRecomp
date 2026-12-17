@@ -12,11 +12,15 @@ recomp.ini
 *.log
 *.png
 !assets/*.png
+!docs/images/*
 __pycache__/
 
-# bundled by tools/make_release.py, not part of the source
+# bundled by tools/make_release.py and the Mac workflow, not part of the source
 python/
 toolchain/
 dist/
 release/
+runtime-lib/
+deps/
+third_party/SDL3-win/
 *.zip

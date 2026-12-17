@@ -86,7 +86,8 @@ SOURCE = list(files_under('lifter', {'.py', '.txt'})) + list(files_under('runtim
 # ------------------------------------------------------------------ the repository
 if a.repo:
     out, copied = fresh(a.repo), []
-    extra = ['build.sh', 'relink.sh', 'README.md', os.path.join('tests', 'mftest.c')] + \
+    extra = ['build.sh', 'relink.sh', 'README.md', os.path.join('tests', 'mftest.c'),
+             os.path.join('third_party', 'sse2neon.h'), os.path.join('.github', 'workflows', 'mac.yml')] + \
             [p for p in files_under('docs')] + \
             [p for p in files_under('tools') if p not in SOURCE and os.path.splitext(p)[1] in ('.py', '.sh', '.c', '.rc', '.txt')]
     for rel in sorted(set(SOURCE + extra)):
@@ -106,13 +107,17 @@ recomp.ini
 *.log
 *.png
 !assets/*.png
+!docs/images/*
 __pycache__/
 
-# bundled by tools/make_release.py, not part of the source
+# bundled by tools/make_release.py and the Mac workflow, not part of the source
 python/
 toolchain/
 dist/
 release/
+runtime-lib/
+deps/
+third_party/SDL3-win/
 *.zip
 ''')
     with open(os.path.join(out, '.gitattributes'), 'w', newline='\n') as f:

@@ -147,7 +147,7 @@ static void set_state(CPU *c, u32 ctl, int on) {       /* checkbox: vtable +0x40
 
 static void set_text(CPU *c, u32 ctl, const char *t) {
     if (!ctl) return;
-    u32 a = (u32)(uintptr_t)t, ecx = c->ecx;
+    u32 a = rt_gstr(t), ecx = c->ecx;
     c->ecx = ctl;
     rt_guest_call(c, 0x4aa5f0, &a, 1);
     c->ecx = ecx;
@@ -265,10 +265,10 @@ void OVERRIDE(0x4a4820) {
 /* the game's texts (cdecl, German original -> this language) */
 void LIFTED ORIG(00504420)(CPU *c);
 void OVERRIDE(0x504420) {
-    const char *k = (const char *)(uintptr_t)ARG(0), *r = NULL;
+    const char *k = (const char *)GP(ARG(0)), *r = NULL;
     if (k && k[0] == 'G' && !strcmp(k, "Grafik/Sound")) r = tx("Graphics", "Grafik");
     else if (k && k[0] == 'G' && !strcmp(k, "Grafik - Sound")) r = g_sound_mode ? "Sound" : tx("Graphics", "Grafik");
-    if (r) { HLE_RET((u32)(uintptr_t)r, 0); return; }
+    if (r) { HLE_RET(rt_gstr(r), 0); return; }
     ORIG(00504420)(c);
 }
 
@@ -400,7 +400,7 @@ static void register_handlers(void) {
  * screen: more name->handler table entries while its script loads. */
 void LIFTED ORIG(004A6970)(CPU *c);
 void OVERRIDE(0x4a6970) {
-    const char *name = (const char *)(uintptr_t)ARG(0);
+    const char *name = (const char *)GP(ARG(0));
     u32 scr = c->ecx;
     int menu = name && !_stricmp(name, "main_einstellungen.ifc");
     if (!name || (!menu && _stricmp(name, "fe_grafik.ifc") != 0)) {
@@ -411,19 +411,20 @@ void OVERRIDE(0x4a6970) {
     }
     register_handlers();
     if (menu) build_menu_lines(); else build_lines();
-    static u8 tab[64 * 0x68];
+    static u32 tab;                  /* the longer table, in guest memory */
+    if (!tab) tab = rt_galloc(64 * 0x68);
     u32 old = RD32(scr + 0x28);
     u8 n = RD8(scr + 0x2c);
     int ok = n + g_nent <= 64 && old;
     if (ok) {
-        memcpy(tab, (void *)(uintptr_t)old, n * 0x68);
+        memcpy(G2H(tab), G2H(old), n * 0x68);
         for (int k = 0; k < g_nent; k++) {
-            u8 *e = tab + (n + k) * 0x68;
-            memset(e, 0, 0x68);
-            strcpy((char *)e, g_ent[k].name);
-            WR32((u32)(uintptr_t)e + 0x64, g_ent[k].h);
+            u32 e = tab + (n + k) * 0x68;
+            memset(G2H(e), 0, 0x68);
+            strcpy((char *)G2H(e), g_ent[k].name);
+            WR32(e + 0x64, g_ent[k].h);
         }
-        WR32(scr + 0x28, (u32)(uintptr_t)tab);
+        WR32(scr + 0x28, tab);
         WR8(scr + 0x2c, n + g_nent);
     }
     g_script = ok ? name : NULL;     /* no lines without handlers for them */
@@ -514,32 +515,32 @@ void OVERRIDE(0x430f50) {
     u32 buf = ARG(1), n = ARG(2), h = ARG(0);
     ORIG(00430F50)(c);
     if (n == 512 * 600 && h && RD32(h + 0x10) &&
-        !_stricmp((const char *)(uintptr_t)(RD32(h + 0x10) + 0x10), "main_einstellungen.bmp"))
-        menu_art((u8 *)(uintptr_t)buf);
+        !_stricmp((const char *)G2H(RD32(h + 0x10) + 0x10), "main_einstellungen.bmp"))
+        menu_art((u8 *)G2H(buf));
     if ((n == 512 * 600 || n == 1024) && h && RD32(h + 0x10) &&
-        !_stricmp((const char *)(uintptr_t)(RD32(h + 0x10) + 0x10), "main_grafik.bmp")) {
-        if (n == 1024) memcpy(g_gpal, (void *)(uintptr_t)buf, 1024);
-        else grafik_art((u8 *)(uintptr_t)buf);
+        !_stricmp((const char *)G2H(RD32(h + 0x10) + 0x10), "main_grafik.bmp")) {
+        if (n == 1024) memcpy(g_gpal, G2H(buf), 1024);
+        else grafik_art((u8 *)G2H(buf));
     }
     /* only the script itself: the bitmaps the script names are read while it
      * is parsed, and their headers must stay as they are */
     if (g_script && !g_add_buf && n < 3000 && h && RD32(h + 0x10) &&
-        !_stricmp((const char *)(uintptr_t)(RD32(h + 0x10) + 0x10), g_script)) {
+        !_stricmp((const char *)G2H(RD32(h + 0x10) + 0x10), g_script)) {
         static char t[4096];
-        memcpy(t, (void *)(uintptr_t)buf, n);
+        memcpy(t, G2H(buf), n);
         t[n] = 0;
         u32 len = n;
         if (!_stricmp(g_script, "fe_grafik.ifc")) move_native(t, &len);
         size_t ll = strlen(g_lines);
         memcpy(t + len, g_lines, ll);
         len += (u32)ll;
-        memcpy((void *)(uintptr_t)buf, t, len);
+        memcpy(G2H(buf), t, len);
         g_add_buf = buf;
         g_add_len = len - n;          /* lines are only added: len > n */
     }
     if ((g_script || g_dumpname) && getenv("RECOMP_DUMPIFC")) {
         static int k; char p[MAX_PATH]; sprintf(p, "%s\\ifc_%03d_%s.txt", getenv("RECOMP_DUMPIFC"), k++, g_script ? g_script : g_dumpname);
-        FILE *f = fopen(p, "wb"); if (f) { fwrite((void *)(uintptr_t)buf, 1, n + (g_add_buf == buf ? g_add_len : 0), f); fclose(f); }
+        FILE *f = fopen(p, "wb"); if (f) { fwrite(G2H(buf), 1, n + (g_add_buf == buf ? g_add_len : 0), f); fclose(f); }
     }
 }
 

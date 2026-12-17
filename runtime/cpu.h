@@ -1,13 +1,19 @@
 /* Guest CPU model shared by generated code and the runtime.
  *
- * The recompiled program is a 32-bit Windows process; the original image is
- * mapped at its preferred base so guest addresses are host addresses.
+ * Guest addresses are 32-bit. G2H turns one into a host pointer, H2G the other way.
+ * On the 32-bit Windows build the original image is mapped at its preferred base,
+ * so guest addresses are host addresses (GUEST_BASE 0). On 64-bit hosts (macOS on
+ * Apple Silicon, the portable test build) the guest's 4 GB live at GUEST_BASE.
  */
 #pragma once
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#if defined(__aarch64__) || defined(__arm64__)
+#include "sse2neon.h"            /* the SSE intrinsics the lifter emits, on NEON */
+#else
 #include <immintrin.h>
+#endif
 
 typedef uint8_t  u8;
 typedef uint16_t u16;
@@ -29,8 +35,26 @@ typedef union {
     u8 b[16]; u16 w[8]; u32 u32[4]; u64 u64[2]; float f32[4]; double f64[2];
 } XMM;
 
+/* Landing pads (a jump into the middle of a lifted function lands in its own frame): the
+ * compiler's light setjmp on x86, the C library's elsewhere (clang has none on ARM). */
+#if defined(__i386__) || defined(__x86_64__)
+typedef void *RtJmpBuf[5];
+#define RT_SETJMP(b) __builtin_setjmp(b)
+#define RT_LONGJMP(b) __builtin_longjmp(b, 1)
+#else
+#include <setjmp.h>
+typedef jmp_buf RtJmpBuf;
+#if defined(__APPLE__)
+#define RT_SETJMP(b) _setjmp(b)          /* without saving the signal mask: no system call */
+#define RT_LONGJMP(b) _longjmp(b, 1)
+#else
+#define RT_SETJMP(b) setjmp(b)
+#define RT_LONGJMP(b) longjmp(b, 1)
+#endif
+#endif
+
 typedef struct LandingRec {
-    void *jb[5];                 /* __builtin_setjmp buffer */
+    RtJmpBuf jb;                 /* RT_SETJMP buffer */
     u32 entry_esp;               /* guest esp at function entry */
     u32 func;                    /* owning lifted function */
     struct LandingRec *prev;
@@ -58,20 +82,45 @@ typedef struct CPU {
 } CPU;
 
 /* ------------------------------------------------------------------ memory */
-#define RD8(a)   (*(volatile u8 *)(uintptr_t)(u32)(a))
-#define RD16(a)  (*(u16u *)(uintptr_t)(u32)(a))
-#define RD32(a)  (*(u32u *)(uintptr_t)(u32)(a))
-#define RD64(a)  (*(u64u *)(uintptr_t)(u32)(a))
-#define RDF32(a) (*(f32u *)(uintptr_t)(u32)(a))
-#define RDF64(a) (*(f64u *)(uintptr_t)(u32)(a))
-#define WR8(a, v)  (*(u8 *)(uintptr_t)(u32)(a) = (u8)(v))
-#define WR16(a, v) (*(u16u *)(uintptr_t)(u32)(a) = (u16)(v))
-#define WR32(a, v) (*(u32u *)(uintptr_t)(u32)(a) = (u32)(v))
-#define WR64(a, v) (*(u64u *)(uintptr_t)(u32)(a) = (u64)(v))
-#define WRF32(a, v) (*(f32u *)(uintptr_t)(u32)(a) = (float)(v))
-#define WRF64(a, v) (*(f64u *)(uintptr_t)(u32)(a) = (double)(v))
+#if UINTPTR_MAX > 0xFFFFFFFFu
+/* 64 GB: clear of macOS's 4 GB __PAGEZERO and of the arm64 dyld shared cache, which starts at
+ * 6 GB and on recent macOS reaches past 8 GB. A constant, so no load per access. */
+#define GUEST_BASE 0x1000000000ull
+#else
+#define GUEST_BASE 0u
+#endif
+#define G2H(a) ((void *)(uintptr_t)(GUEST_BASE + (u32)(a)))
+#define H2G(p) ((u32)((uintptr_t)(p) - GUEST_BASE))
+#define GP(a)  ((a) ? G2H(a) : (void *)0)      /* a guest pointer that may be NULL */
+
+/* 32-bit div/idiv of edx:eax (the lifter's DIV32U/DIV32S): the instruction on x86, C elsewhere
+ * (a zero divisor gives 0 there instead of the #DE fault). They use the locals eax and edx. */
+#if defined(__i386__) || defined(__x86_64__)
+#define DIV32U(dv) __asm__("divl %2" : "+a"(eax), "+d"(edx) : "r"(dv))
+#define DIV32S(dv) __asm__("idivl %2" : "+a"(eax), "+d"(edx) : "r"(dv))
+#define RT_RDTSC() __rdtsc()
+#else
+#define DIV32U(dv) do { u64 n_ = ((u64)edx << 32) | eax; u32 d_ = (dv); \
+    if (d_) { eax = (u32)(n_ / d_); edx = (u32)(n_ % d_); } else { eax = edx = 0; } } while (0)
+#define DIV32S(dv) do { s64 n_ = (s64)(((u64)edx << 32) | eax); s32 d_ = (s32)(dv); \
+    if (d_ && !(d_ == -1 && n_ == INT64_MIN)) { eax = (u32)(s32)(n_ / d_); edx = (u32)(s32)(n_ % d_); } else { eax = edx = 0; } } while (0)
+static inline u64 RT_RDTSC(void) { u64 v; __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v)); return v; }
+#endif
+
+#define RD8(a)   (*(volatile u8 *)G2H(a))
+#define RD16(a)  (*(u16u *)G2H(a))
+#define RD32(a)  (*(u32u *)G2H(a))
+#define RD64(a)  (*(u64u *)G2H(a))
+#define RDF32(a) (*(f32u *)G2H(a))
+#define RDF64(a) (*(f64u *)G2H(a))
+#define WR8(a, v)  (*(u8 *)G2H(a) = (u8)(v))
+#define WR16(a, v) (*(u16u *)G2H(a) = (u16)(v))
+#define WR32(a, v) (*(u32u *)G2H(a) = (u32)(v))
+#define WR64(a, v) (*(u64u *)G2H(a) = (u64)(v))
+#define WRF32(a, v) (*(f32u *)G2H(a) = (float)(v))
+#define WRF64(a, v) (*(f64u *)G2H(a) = (double)(v))
 #undef RD8
-#define RD8(a)   (*(u8 *)(uintptr_t)(u32)(a))
+#define RD8(a)   (*(u8 *)G2H(a))
 
 /* ------------------------------------------------------------ lazy flags
  * cc_op = (OP << 2) | size   size: 0 = 8, 1 = 16, 2 = 32 bit
@@ -261,13 +310,13 @@ static inline __attribute__((always_inline)) void rep_movs(CPU *c, u32 *esi, u32
     if (!c->df) {
         u32 s = *esi, d = *edi;
         if (d <= s || d >= s + bytes || sz == 1 && 0)
-            memmove((void *)(uintptr_t)d, (void *)(uintptr_t)s, bytes);
+            memmove(G2H(d), G2H(s), bytes);
         else /* forward overlapping copy: element by element (pattern fill semantics) */
-            for (u32 k = 0; k < bytes; k += sz) memcpy((void *)(uintptr_t)(d + k), (void *)(uintptr_t)(s + k), sz);
+            for (u32 k = 0; k < bytes; k += sz) memcpy(G2H(d + k), G2H(s + k), sz);
         *esi += bytes; *edi += bytes;
     } else {
         u32 s = *esi, d = *edi;
-        for (u32 k = 0; k < n; k++) { memcpy((void *)(uintptr_t)d, (void *)(uintptr_t)s, sz); s -= sz; d -= sz; }
+        for (u32 k = 0; k < n; k++) { memcpy(G2H(d), G2H(s), sz); s -= sz; d -= sz; }
         *esi = s; *edi = d;
     }
     *ecx = 0;
@@ -277,9 +326,9 @@ static inline __attribute__((always_inline)) void rep_stos(CPU *c, u32 eax, u32 
     if (!n) return;
     u32 d = *edi;
     if (!c->df) {
-        if (sz == 1) memset((void *)(uintptr_t)d, (u8)eax, n);
+        if (sz == 1) memset(G2H(d), (u8)eax, n);
         else if (sz == 2) { for (u32 k = 0; k < n; k++) WR16(d + 2 * k, eax); }
-        else if (eax == 0 || eax == 0xFFFFFFFFu) memset((void *)(uintptr_t)d, (u8)eax, (size_t)n * 4);
+        else if (eax == 0 || eax == 0xFFFFFFFFu) memset(G2H(d), (u8)eax, (size_t)n * 4);
         else { for (u32 k = 0; k < n; k++) WR32(d + 4 * k, eax); }
         *edi = d + n * sz;
     } else {
@@ -296,8 +345,8 @@ static inline __attribute__((always_inline)) int rep_scas(CPU *c, u32 eax, u32 *
     int step = c->df ? -sz : sz;
     if (sz == 1 && repne && !c->df) {
         /* shortcut: memchr is vectorised in the C runtime */
-        const u8 *p = (const u8 *)memchr((void *)(uintptr_t)d, (u8)eax, n);
-        u32 cnt = p ? (u32)((uintptr_t)p - d) + 1 : n;
+        const u8 *p = (const u8 *)memchr(G2H(d), (u8)eax, n);
+        u32 cnt = p ? (H2G(p) - d) + 1 : n;
         *edi = d + cnt; *ecx = n - cnt; *last = RD8(d + cnt - 1);
         return 1;
     }
@@ -329,7 +378,11 @@ static inline __attribute__((always_inline)) int rep_cmps(CPU *c, u32 *esi, u32 
 }
 
 /* ------------------------------------------------------------ runtime API */
+#if defined(__i386__)
 #define LIFTED __attribute__((fastcall))
+#else
+#define LIFTED
+#endif
 typedef void (LIFTED *GuestFn)(CPU *c);
 
 void LIFTED rt_call_indirect(CPU *c, u32 target);

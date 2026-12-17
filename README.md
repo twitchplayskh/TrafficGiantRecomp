@@ -55,6 +55,14 @@ The release bundles everything the build needs (Python with capstone and pefile,
 32-bit part of the llvm-mingw Clang toolchain). Your game folder is only read: the game is
 built into the `game` folder next to the launcher. The launcher offers new releases itself.
 
+### Mac (Apple Silicon, in testing)
+
+Download `TrafficGiantRecomp-<version>-mac.zip`, move **Traffic Giant Recomp.app** to
+Applications and open it with right-click > **Open** (the app is not notarized). It needs
+Apple's Command Line Tools (it asks macOS to install them) and the game's files from the
+Steam release, copied from a Windows PC. The launcher builds a native arm64 game from your
+`trafficgiant.exe`, the same way as on Windows; `READ ME FIRST.txt` in the zip has the details.
+
 ## Building from source
 
 Requirements: Windows 10/11, Python 3.11+ with `pip install capstone pefile`, and

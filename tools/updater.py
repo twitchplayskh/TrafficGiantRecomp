@@ -55,7 +55,8 @@ def latest_release(timeout=10):
     if rel.get('draft') or rel.get('prerelease'): return None
     zips = [a for a in rel.get('assets', []) if a.get('name', '').lower().endswith('.zip')]
     if not zips: return None
-    asset = next((a for a in zips if '-win' in a['name'].lower()), zips[0])
+    mine = '-mac' if sys.platform == 'darwin' else '-win'   # this platform's zip
+    asset = next((a for a in zips if mine in a['name'].lower()), zips[0])
     return {'version': (rel.get('tag_name') or '').lstrip('vV'), 'url': asset['browser_download_url'],
             'size': asset.get('size', 0), 'name': asset['name'], 'notes': rel.get('body') or '',
             'page': rel.get('html_url') or PAGE}

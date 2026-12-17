@@ -5,7 +5,9 @@
  * game clock (0x44a570: base + (timeGetTime - start) * speed, global
  * [0x56c7f0]) has advanced 100 ms past the previous tick. */
 #include "display.h"
+#ifndef RT_PORTABLE
 #include <mmsystem.h>
+#endif
 #include <math.h>
 
 volatile LONG g_steps, g_simticks, g_scrollpx, g_scrollcalls, g_scrollsteps;
@@ -74,7 +76,7 @@ static void prof_hit(u32 a, u32 b) {
 static u32 caller_of(CPU *c, u32 skip) {   /* first plausible return address on the guest stack */
     for (u32 a = c->esp + skip; a < c->esp + 0x200; a += 4) {
         u32 v = RD32(a);
-        if (v > 0x401000 && v < 0x538000 && *(u8 *)(uintptr_t)(v - 5) == 0xE8) return v;
+        if (v > 0x401000 && v < 0x538000 && *(u8 *)G2H(v - 5) == 0xE8) return v;
     }
     return 0;
 }
@@ -287,7 +289,7 @@ void OVERRIDE(0x4a0020) {
     if (logz < 0) logz = getenv("RECOMP_ZLOG") != NULL;
     u32 z = RD32(c->ecx + 0xd0);
     if (z && RD32(z + 8)) {
-        u32 *px = (u32 *)(uintptr_t)RD32(z + 8);
+        u32 *px = (u32 *)G2H(RD32(z + 8));
         int pitch = (int)RD32(z + 0xc), h = (int)RD32(z + 0x10), ox = (int)RD32(z + 0x14), oy = (int)RD32(z + 0x18);
         int l = (int)ARG(0) - ox, t = (int)ARG(1) - oy, r = (int)ARG(2) - ox, b = (int)ARG(3) - oy;
         if (l < 0) l = 0;

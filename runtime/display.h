@@ -7,8 +7,12 @@
  * (pillar/letterbox for 4:3 screens, 1:1 for the native widescreen mode).
  * Mouse and window coordinates are translated between the two spaces. */
 #pragma once
+#ifdef RT_PORTABLE
+#include "port/winport.h"
+#else
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#endif
 #include "rt.h"
 
 typedef struct {

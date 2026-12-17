@@ -9,7 +9,11 @@ shell, for the launcher).
 
 The game folder is only read. Progress lines: "lift", "compiling i/n", "linked", "build finished".
 
-usage: build.py --game DIR [--out DIR] [--relift] [--jobs N]"""
+On macOS the same steps run natively: the lifter's output goes to --work (the app bundle stays
+untouched), and tools/build_port.py compiles it for Apple Silicon and links it against the
+runtime library the Mac release carries (runtime-lib/: built on GitHub, with no game code in it).
+
+usage: build.py --game DIR [--out DIR] [--work DIR] [--relift] [--jobs N]"""
 import argparse, concurrent.futures, glob, os, shutil, subprocess, sys, time
 
 # tools\ holds dev helpers named like standard modules (dis.py): keep it off the import path
@@ -25,9 +29,17 @@ LDFLAGS = ['-Wl,--image-base,0x60000000', '-Wl,--disable-dynamicbase', '-Wl,--st
            '-luser32', '-lgdi32', '-lcomdlg32', '-lkernel32', '-ld3d11', '-ldxgi', '-ldxguid', '-luuid', '-lole32',
            '-lmfplat', '-lmfreadwrite', '-lmfuuid', '-lwinmm']
 NOWIN = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+MAC = sys.platform == 'darwin'
 
 def find_clang():
-    """clang from a bundled toolchain (toolchain\\*\\bin) first, else from PATH; None if neither"""
+    """clang from a bundled toolchain (toolchain\\*\\bin) first, else from PATH; None if neither.
+    On macOS: Apple's, from the Xcode Command Line Tools (it also brings the macOS SDK)."""
+    if MAC:
+        try:
+            p = subprocess.run(['xcrun', '--find', 'clang'], capture_output=True, text=True, timeout=60)
+            return p.stdout.strip() if p.returncode == 0 and p.stdout.strip() else None
+        except (OSError, subprocess.TimeoutExpired):
+            return None
     for p in sorted(glob.glob(os.path.join(ROOT, 'toolchain', '*', 'bin', 'clang.exe'))):
         return p
     return shutil.which('clang')
@@ -49,6 +61,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--game', required=True, help='folder with trafficgiant.exe (only read)')
     ap.add_argument('--out', default=os.path.join(ROOT, 'build'))
+    ap.add_argument('--work', default=ROOT, help="where the lifter's output and the objects go")
     ap.add_argument('--relift', action='store_true', help='lift again even if gen/ is up to date')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
     a = ap.parse_args()
@@ -57,22 +70,26 @@ def main():
     miss = missing_modules()
     if miss: sys.exit('missing Python packages: ' + ', '.join(miss) + f' (install with: pip install {" ".join(miss)})')
     cc = find_clang()
+    if not cc and MAC: sys.exit('clang was not found: install the Xcode Command Line Tools (xcode-select --install)')
     if not cc: sys.exit('clang was not found: install LLVM MinGW (llvm-mingw) and put its bin folder on PATH')
     t0 = time.time()
-    os.makedirs(os.path.join(ROOT, 'build', 'obj'), exist_ok=True)
+    work = os.path.abspath(a.work)
+    gen = os.path.join(work, 'gen')
+    os.makedirs(gen, exist_ok=True)
+    os.makedirs(os.path.join(work, 'build', 'obj'), exist_ok=True)
 
     # 1. lift (again only when the EXE, the lifter or the runtime's hand-written parts changed)
-    stamp = os.path.join(ROOT, 'gen', 'lift_stamp.txt')
+    stamp = os.path.join(gen, 'lift_stamp.txt')
     inputs = [exe] + glob.glob(os.path.join(ROOT, 'lifter', '*.py')) + glob.glob(os.path.join(ROOT, 'runtime', '*.c'))
     key = '\n'.join(f'{os.path.relpath(p, ROOT) if p != exe else EXE_NAME} {os.path.getsize(p)} {int(os.path.getmtime(p))}'
                     for p in sorted(inputs))
     try: old = open(stamp).read()
     except OSError: old = ''
-    if a.relift or old != key or not os.path.exists(os.path.join(ROOT, 'gen', 'ftable.c')):
+    if a.relift or old != key or not os.path.exists(os.path.join(gen, 'ftable.c')):
         print('lift: converting the game code to C', flush=True)
-        p = subprocess.Popen([sys.executable, '-I', '-u', os.path.join('lifter', 'main.py'), exe, 'gen', 'runtime'], cwd=ROOT,
+        p = subprocess.Popen([sys.executable, '-I', '-u', os.path.join('lifter', 'main.py'), exe, gen, 'runtime'], cwd=ROOT,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, creationflags=NOWIN)
-        with open(os.path.join(ROOT, 'build', 'lift.log'), 'w') as f:
+        with open(os.path.join(work, 'build', 'lift.log'), 'w') as f:
             for line in p.stdout:   # as it comes: the launcher's progress bar follows it
                 f.write(line)
                 print(line.rstrip('\n'), flush=True)
@@ -80,6 +97,8 @@ def main():
         with open(stamp, 'w') as f: f.write(key)
     else:
         print('lift: up to date', flush=True)
+
+    if MAC: return build_mac(a, cc, gen, work, t0)
 
     # 2. compile and link
     srcs = sorted(glob.glob(os.path.join(ROOT, 'gen', '*.c'))) + sorted(glob.glob(os.path.join(ROOT, 'runtime', '*.c')))
@@ -118,6 +137,20 @@ def main():
         os.makedirs(a.out, exist_ok=True)
         shutil.copy2(tmp, os.path.join(a.out, OUT_NAME))
     print(f'built {os.path.join(a.out, OUT_NAME)} in {time.time() - t0:.0f}s', flush=True)
+
+def build_mac(a, cc, gen, work, t0):
+    """2-4 on macOS: tools/build_port.py compiles gen/ and links it with the bundled runtime"""
+    out = os.path.abspath(a.out)
+    os.makedirs(out, exist_ok=True)
+    name = 'trafficgiant_recomp'
+    cmd = [sys.executable, '-I', '-u', os.path.join(ROOT, 'tools', 'build_port.py'), '--target', 'mac', '--cc', cc,
+           '--gen', gen, '--obj', os.path.join(work, 'build', 'obj-mac'), '--runtime-lib', os.path.join(ROOT, 'runtime-lib'),
+           '--out', os.path.join(out, name), '--jobs', str(max(1, a.jobs))]
+    p = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in p.stdout:
+        if not line.startswith('built '): print(line.rstrip('\n'), flush=True)
+    if p.wait(): sys.exit('build failed')
+    print(f'built {os.path.join(out, name)} in {time.time() - t0:.0f}s', flush=True)
 
 if __name__ == '__main__':
     main()

@@ -41,6 +41,9 @@ u32 rt_host_hinst(void);
 u64 rt_native_call(void *fn, const u32 *args, int n, u32 ecx_val, u32 *popped);
 u32 rt_guest_call(CPU *c, u32 target, const u32 *args, int n);
 int rt_register_fn(u32 a, GuestFn f);
+/* memory the game can address (on 64-bit hosts only guest memory is): */
+u32 rt_galloc(u32 n);               /* zeroed, kept for the whole run */
+u32 rt_gstr(const char *s);         /* a guest copy of a host string (one per host buffer, refreshed when its text changed) */
 void LIFTED rt_passthrough(CPU *c, int idx, int nargs, int stdcall);
 void rt_log(const char *fmt, ...);
 int rt_import_index(const char *name);

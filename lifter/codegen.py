@@ -171,7 +171,7 @@ class FuncGen:
         self.w("  (void)cc_op; (void)cc_dst; (void)cc_src; (void)cc_aux;")
         if f.landing:
             self.w(f"  LandingRec lr; lr.entry_esp = c->esp; lr.func = {hx(f.entry)}; lr.prev = c->landing; c->landing = &lr;")
-            self.w("  if (__builtin_setjmp(lr.jb)) { c->landing = &lr; rt_land_resume(c); c->landing = lr.prev; return; }")
+            self.w("  if (RT_SETJMP(lr.jb)) { c->landing = &lr; rt_land_resume(c); c->landing = lr.prev; return; }")
         blocks = sorted(f.blocks)
         if f.entry != blocks[0] if blocks else False:
             self.w(f"  goto L_{f.entry:08X};")
@@ -700,8 +700,8 @@ class FuncGen:
         s = i.ops[0]
         sz = s.size
         if sz == 4:
-            ins = "idivl" if signed else "divl"
-            self.w(f"  {{ u32 dv = {self.rd(s)}; __asm__(\"{ins} %2\" : \"+a\"(eax), \"+d\"(edx) : \"r\"(dv)); }}")
+            mac = "DIV32S" if signed else "DIV32U"   # cpu.h: the x86 instruction there, C elsewhere
+            self.w(f"  {{ u32 dv = {self.rd(s)}; {mac}(dv); }}")
         elif sz == 2:
             if signed:
                 self.w(f"  {{ s32 n = (s32)(((u32)(u16)edx << 16) | (u16)eax); s16 dv = (s16){self.rd(s)}; s32 q = n / dv, r = n % dv; eax = (eax & 0xFFFF0000u) | (u16)q; edx = (edx & 0xFFFF0000u) | (u16)r; }}")
@@ -850,7 +850,7 @@ class FuncGen:
         self.w("  eax = 3; edx = 0;")   # x87+SSE state enabled, no AVX
 
     def i_rdtsc(self, i, b):
-        self.w("  { u64 t = __rdtsc(); eax = (u32)t; edx = (u32)(t >> 32); }")
+        self.w("  { u64 t = RT_RDTSC(); eax = (u32)t; edx = (u32)(t >> 32); }")
 
     # ---------------------------------------------------------------- SSE
     def xmm(self, o):
@@ -868,12 +868,12 @@ class FuncGen:
         def ld128(o):
             if X(o):
                 return f"{X(o)}.i"
-            return f"_mm_loadu_si128((const __m128i *)(uintptr_t){self.ea(o)})"
+            return f"_mm_loadu_si128((const __m128i *)G2H({self.ea(o)}))"
 
         def st128(o, v):
             if X(o):
                 return f"{X(o)}.i = {v};"
-            return f"_mm_storeu_si128((__m128i *)(uintptr_t){self.ea(o)}, {v});"
+            return f"_mm_storeu_si128((__m128i *)G2H({self.ea(o)}), {v});"
 
         if mn in ("movdqa", "movdqu", "movups", "movaps", "movapd", "movupd"):
             self.w(f"  {st128(d, ld128(s))}")
@@ -936,9 +936,9 @@ class FuncGen:
             if X(d) and X(s):
                 self.w(f"  {X(d)}.i = _mm_move_epi64({X(s)}.i);")
             elif X(d):
-                self.w(f"  {X(d)}.i = _mm_loadl_epi64((const __m128i *)(uintptr_t){self.ea(s)});")
+                self.w(f"  {X(d)}.i = _mm_loadl_epi64((const __m128i *)G2H({self.ea(s)}));")
             elif X(s):
-                self.w(f"  _mm_storel_epi64((__m128i *)(uintptr_t){self.ea(d)}, {X(s)}.i);")
+                self.w(f"  _mm_storel_epi64((__m128i *)G2H({self.ea(d)}), {X(s)}.i);")
             else:
                 return False
             return True
@@ -957,16 +957,16 @@ class FuncGen:
             return True
         if mn in ("addpd", "subpd", "mulpd", "divpd"):
             fn = {"addpd": "_mm_add_pd", "subpd": "_mm_sub_pd", "mulpd": "_mm_mul_pd", "divpd": "_mm_div_pd"}[mn]
-            src = f"{X(s)}.d" if X(s) else f"_mm_loadu_pd((const double *)(uintptr_t){self.ea(s)})"
+            src = f"{X(s)}.d" if X(s) else f"_mm_loadu_pd((const double *)G2H({self.ea(s)}))"
             self.w(f"  {X(d)}.d = {fn}({X(d)}.d, {src});")
             return True
         if mn in ("mulps",):
-            src = f"{X(s)}.f" if X(s) else f"_mm_loadu_ps((const float *)(uintptr_t){self.ea(s)})"
+            src = f"{X(s)}.f" if X(s) else f"_mm_loadu_ps((const float *)G2H({self.ea(s)}))"
             self.w(f"  {X(d)}.f = _mm_mul_ps({X(d)}.f, {src});")
             return True
         if mn in ("unpcklpd", "unpckhpd", "movlhps"):
             fn = {"unpcklpd": "_mm_unpacklo_pd", "unpckhpd": "_mm_unpackhi_pd", "movlhps": "_mm_unpacklo_pd"}[mn]
-            src = f"{X(s)}.d" if X(s) else f"_mm_loadu_pd((const double *)(uintptr_t){self.ea(s)})"
+            src = f"{X(s)}.d" if X(s) else f"_mm_loadu_pd((const double *)G2H({self.ea(s)}))"
             self.w(f"  {X(d)}.d = {fn}({X(d)}.d, {src});")
             return True
         if mn == "cvtsi2sd":
