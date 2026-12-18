@@ -83,9 +83,11 @@ typedef struct CPU {
 
 /* ------------------------------------------------------------------ memory */
 #if UINTPTR_MAX > 0xFFFFFFFFu
-/* 64 GB: clear of macOS's 4 GB __PAGEZERO and of the arm64 dyld shared cache, which starts at
- * 6 GB and on recent macOS reaches past 8 GB. A constant, so no load per access. */
-#define GUEST_BASE 0x1000000000ull
+/* Where the OS puts them, 4 GB-aligned (gmem_init). A fixed address does not work: macOS keeps
+ * different ranges for itself on different versions (one Mac gave 0x7000000000 when asked for
+ * 0x1000000000). A variable, so one load per access. */
+extern uintptr_t g_guest_base;
+#define GUEST_BASE g_guest_base
 #else
 #define GUEST_BASE 0u
 #endif

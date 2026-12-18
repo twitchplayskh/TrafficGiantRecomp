@@ -4,6 +4,8 @@
 #include <setjmp.h>
 void *pal_reserve(void *want, uint64_t size);
 int pal_commit(void *p, uint64_t size);
+void pal_release(void *p, uint64_t size);
+void *pal_reserve_aligned(uint64_t size, uint64_t align);
 void pal_crash_handler(void (*fn)(const char *what, uintptr_t addr));
 
 static SDL_TLSID t_cpu_id;
@@ -50,9 +52,21 @@ void LIFTED rt_trap(CPU *c, u32 addr, const char *why) {
 }
 
 /* ================================================================ guest memory */
+uintptr_t g_guest_base;
+
+/* The guest's 4 GB, on a 4 GB boundary (so a host pointer's low 32 bits are its guest address):
+ * first the addresses that are usually free, then wherever the OS likes. */
 void gmem_init(void) {
-    void *want = (void *)(uintptr_t)GUEST_BASE, *p = pal_reserve(want, 0x100000000ull);
-    if (p != want) port_trap("Could not reserve the game's memory at %p (got %p).", want, p);
+    const uint64_t G4 = 0x100000000ull;
+    static const uintptr_t pref[] = { 0x1000000000ull, 0x7000000000ull, 0x20000000000ull };
+    for (unsigned i = 0; !getenv("RECOMP_ANYBASE") && i < sizeof pref / sizeof *pref; i++) {   /* the env: tests the fallback */
+        void *p = pal_reserve((void *)pref[i], G4);
+        if (p == (void *)pref[i]) { g_guest_base = pref[i]; return; }
+        if (p) pal_release(p, G4);
+    }
+    void *p = pal_reserve_aligned(G4, G4);
+    if (!p) port_trap("Could not reserve the game's 4 GB of memory.");
+    g_guest_base = (uintptr_t)p;
 }
 
 void gmem_commit(u32 a, u32 n) {

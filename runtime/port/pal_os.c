@@ -20,6 +20,29 @@ void *pal_reserve(void *want, uint64_t size) {
 #endif
 }
 
+void pal_release(void *p, uint64_t size) {
+#ifdef _WIN32
+    (void)size; VirtualFree(p, 0, MEM_RELEASE);
+#else
+    munmap(p, (size_t)size);
+#endif
+}
+
+/* size bytes reserved anywhere, aligned to align (a power of two); NULL if there is no room */
+void *pal_reserve_aligned(uint64_t size, uint64_t align) {
+    uint8_t *p = pal_reserve(NULL, size + align);
+    if (!p) return NULL;
+    uint8_t *b = (uint8_t *)(((uintptr_t)p + align - 1) & ~(uintptr_t)(align - 1));
+#ifdef _WIN32
+    pal_release(p, size + align);                   /* Windows frees only whole reservations */
+    return pal_reserve(b, size) == b ? b : NULL;
+#else
+    if (b > p) munmap(p, (size_t)(b - p));          /* trim the ends, keep the aligned middle */
+    if (b + size < p + size + align) munmap(b + size, (size_t)(p + align - b));
+    return b;
+#endif
+}
+
 int pal_commit(void *p, uint64_t size) {
 #ifdef _WIN32
     return VirtualAlloc(p, (SIZE_T)size, MEM_COMMIT, PAGE_READWRITE) != NULL;
