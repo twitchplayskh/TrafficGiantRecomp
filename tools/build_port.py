@@ -22,6 +22,24 @@ SHARED = ['display.c', 'widescreen.c', 'timing.c', 'sound.c', 'seh.c', 'x87.c'] 
 FFMPEG_LIBS = ['avformat', 'avcodec', 'swscale', 'swresample', 'avutil']
 MAC_MIN = '11.0'
 
+
+def mac_sdk():
+    """The macOS SDK (the system headers and libraries). clang found with `xcrun --find clang` does
+    not know where it is when run directly (only /usr/bin/clang fills it in), so it is passed on."""
+    if os.environ.get('SDKROOT') and os.path.isdir(os.environ['SDKROOT']):
+        return os.environ['SDKROOT']
+    try:
+        p = subprocess.run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], capture_output=True, text=True, timeout=60)
+        if p.returncode == 0 and os.path.isdir(p.stdout.strip()):
+            return p.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    for d in ('/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk',
+              '/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk'):
+        if os.path.isdir(d):
+            return d
+    return None
+
 def runtime_sources(ffmpeg):
     return [os.path.join(ROOT, 'runtime', f) for f in SHARED] + \
            sorted(glob.glob(os.path.join(ROOT, 'runtime', 'port', '*.c'))) + \
@@ -48,6 +66,10 @@ def main():
         try: sdl = subprocess.run(['brew', '--prefix', 'sdl3'], capture_output=True, text=True, check=True).stdout.strip()
         except Exception: sys.exit('SDL3 not found: pass --sdl')
     tgt = ['--target=x86_64-w64-mingw32'] if win else ['-arch', 'arm64', '-mmacosx-version-min=' + MAC_MIN]
+    if not win:
+        sdk = mac_sdk()
+        if sdk: tgt += ['-isysroot', sdk]
+        else: print('warning: macOS SDK not found (are the Xcode Command Line Tools installed?)')
     obj = os.path.abspath(a.obj or os.path.join(ROOT, 'build', 'port-' + a.target))
     os.makedirs(obj, exist_ok=True)
     gen = os.path.abspath(a.gen)
